@@ -211,6 +211,64 @@ export interface BetLimit {
 }
 export type TopUsersAuditSort = 'money' | 'roi' | 'wagered';
 
+/** /top categories. Each one is sorted in SQL, never by loading every account. */
+export type LeaderboardCategory = 'money' | 'level' | 'games' | 'wins' | 'streak';
+
+export interface LeaderboardEntry {
+  user_id: string;
+  money: number;
+  level: number;
+  xp: number;
+  total_games: number;
+  total_wins: number;
+  daily_streak: number;
+}
+
+/** One /top sort key: SQL for a column of table alias `t`, highest first unless `asc`. */
+interface LeaderboardKey {
+  sql: (t: string) => string;
+  asc?: boolean;
+}
+
+/**
+ * Sort order of each /top category. NULLs count as the column default
+ * (level 1, everything else 0), like the old in-memory sort did. Fixed
+ * strings only - never user input.
+ */
+const LEADERBOARD_KEYS: Record<LeaderboardCategory, LeaderboardKey[]> = {
+  money: [{ sql: t => `COALESCE(${t}.money, 0)` }],
+  level: [{ sql: t => `COALESCE(${t}.level, 1)` }, { sql: t => `COALESCE(${t}.xp, 0)` }],
+  games: [{ sql: t => `COALESCE(${t}.total_games, 0)` }],
+  wins: [{ sql: t => `COALESCE(${t}.total_wins, 0)` }],
+  streak: [{ sql: t => `COALESCE(${t}.daily_streak, 0)` }],
+};
+
+/**
+ * Ties: newest account first (the order /top always listed them in), then
+ * by id - so the order is total and a player's position always matches
+ * their row in the list.
+ */
+const LEADERBOARD_TIE_BREAK: LeaderboardKey[] = [
+  { sql: t => `COALESCE(UNIX_TIMESTAMP(${t}.created_at), 0)` },
+  { sql: t => `${t}.user_id`, asc: true },
+];
+
+function leaderboardKeys(category: LeaderboardCategory): LeaderboardKey[] {
+  return [...(LEADERBOARD_KEYS[category] ?? LEADERBOARD_KEYS.money), ...LEADERBOARD_TIE_BREAK];
+}
+
+function leaderboardOrderBy(keys: LeaderboardKey[], t: string): string {
+  return keys.map(key => `${key.sql(t)} ${key.asc ? 'ASC' : 'DESC'}`).join(', ');
+}
+
+/** SQL condition "row `a` comes before row `b`" in that order, key by key. */
+function leaderboardBefore(keys: LeaderboardKey[], a: string, b: string): string {
+  return keys.reduceRight((rest, key) => {
+    const before = `${key.sql(a)} ${key.asc ? '<' : '>'} ${key.sql(b)}`;
+    return rest ? `(${before} OR (${key.sql(a)} = ${key.sql(b)} AND ${rest}))` : before;
+  }, '');
+}
+
 export type ReportType = 'bug' | 'naduzycie' | 'inne';
 export type ReportStatus = 'open' | 'closed';
 
@@ -418,7 +476,7 @@ export class Database extends EventEmitter {
   private readonly USER_CACHE_TTL_MS = 5_000;
   private readonly userCache = new Map<string, CacheEntry>();
   private readonly achievementCheckTimestamps = new Map<string, number>();
-  private readonly botSettingsCache = new Map<string, { value: string; expiresAt: number }>();
+  private readonly botSettingsCache = new Map<string, { value: string | null; expiresAt: number }>();
   private readonly botEventCache = new Map<string, { row: BotEventRow | null; cachedAt: number }>();
   private watchListCache: { ids: Set<string>; expiresAt: number } = { ids: new Set(), expiresAt: 0 };
 
@@ -988,62 +1046,74 @@ export class Database extends EventEmitter {
     const delta = toDelta(amount);
     if (delta === 0) return await this.getUser(userId);
 
-    return withUserLock(userId, () => this.withNamedUserLock(userId, async (conn) => {
-      try {
-        if (delta < 0) {
-          const needed = -delta;
-          const [result] = await conn.execute(
-            'UPDATE users SET money = money + ? WHERE user_id = ? AND money >= ?',
-            [delta, userId, needed],
-          );
-          if (affectedRows(result) !== 1) {
-            throw new InsufficientFundsError(userId, needed, 'money');
+    return withUserLock(userId, async () => {
+      await this.withNamedUserLock(userId, async (conn) => {
+        try {
+          if (delta < 0) {
+            const needed = -delta;
+            const [result] = await conn.execute(
+              'UPDATE users SET money = money + ? WHERE user_id = ? AND money >= ?',
+              [delta, userId, needed],
+            );
+            if (affectedRows(result) !== 1) {
+              throw new InsufficientFundsError(userId, needed, 'money');
+            }
+          } else {
+            await conn.execute(
+              'UPDATE users SET money = money + ? WHERE user_id = ?',
+              [delta, userId],
+            );
           }
-        } else {
-          await conn.execute(
-            'UPDATE users SET money = money + ? WHERE user_id = ?',
-            [delta, userId],
-          );
+          this.invalidateUser(userId);
+        } catch (error) {
+          if (error instanceof InsufficientFundsError) throw error;
+          console.error('Błąd aktualizacji pieniędzy:', error);
+          throw error;
         }
-        this.invalidateUser(userId);
-        return await this.getUser(userId);
-      } catch (error) {
-        if (error instanceof InsufficientFundsError) throw error;
-        console.error('Błąd aktualizacji pieniędzy:', error);
-        throw error;
-      }
-    }));
+      });
+      // Read back only after the locked connection went back to the pool.
+      // Asking the pool for a second connection while still holding the first
+      // deadlocks it for good once 25 balance writes overlap (queueLimit 0,
+      // no acquire timeout) - and then every command hangs until a restart.
+      return await this.getUser(userId);
+    });
   }
 
   public async updateCredits(userId: string, amount: number): Promise<UserData> {
     const delta = toDelta(amount);
     if (delta === 0) return await this.getUser(userId);
 
-    return withUserLock(userId, () => this.withNamedUserLock(userId, async (conn) => {
-      try {
-        if (delta < 0) {
-          const needed = -delta;
-          const [result] = await conn.execute(
-            'UPDATE users SET credits = credits + ? WHERE user_id = ? AND credits >= ?',
-            [delta, userId, needed],
-          );
-          if (affectedRows(result) !== 1) {
-            throw new InsufficientFundsError(userId, needed, 'credits');
+    return withUserLock(userId, async () => {
+      await this.withNamedUserLock(userId, async (conn) => {
+        try {
+          if (delta < 0) {
+            const needed = -delta;
+            const [result] = await conn.execute(
+              'UPDATE users SET credits = credits + ? WHERE user_id = ? AND credits >= ?',
+              [delta, userId, needed],
+            );
+            if (affectedRows(result) !== 1) {
+              throw new InsufficientFundsError(userId, needed, 'credits');
+            }
+          } else {
+            await conn.execute(
+              'UPDATE users SET credits = credits + ? WHERE user_id = ?',
+              [delta, userId],
+            );
           }
-        } else {
-          await conn.execute(
-            'UPDATE users SET credits = credits + ? WHERE user_id = ?',
-            [delta, userId],
-          );
+          this.invalidateUser(userId);
+        } catch (error) {
+          if (error instanceof InsufficientFundsError) throw error;
+          console.error('Błąd aktualizacji kredytów:', error);
+          throw error;
         }
-        this.invalidateUser(userId);
-        return await this.getUser(userId);
-      } catch (error) {
-        if (error instanceof InsufficientFundsError) throw error;
-        console.error('Błąd aktualizacji kredytów:', error);
-        throw error;
-      }
-    }));
+      });
+      // Read back only after the locked connection went back to the pool.
+      // Asking the pool for a second connection while still holding the first
+      // deadlocks it for good once 25 balance writes overlap (queueLimit 0,
+      // no acquire timeout) - and then every command hangs until a restart.
+      return await this.getUser(userId);
+    });
   }
 
   public async setMoney(userId: string, amount: number): Promise<UserData> {
@@ -1103,6 +1173,52 @@ export class Database extends EventEmitter {
       console.error('Błąd pobierania rankingu:', error);
       throw error;
     }
+  }
+
+  /**
+   * One /top category: the first `limit` unblocked players, sorted by the
+   * database. /top used to load every account (SELECT *) and sort it in JS on
+   * each use and on each category switch - fine for a few hundred players,
+   * a stall for everyone else once there are tens of thousands.
+   */
+  public async getLeaderboard(category: LeaderboardCategory, limit: number = 10): Promise<LeaderboardEntry[]> {
+    const take = Math.max(1, Math.min(100, Math.trunc(limit) || 10));
+    const [rows] = await this.pool.execute(
+      `SELECT u.user_id, u.money, u.level, u.xp, u.total_games, u.total_wins, u.daily_streak
+       FROM users u
+       WHERE u.is_blocked = FALSE
+       ORDER BY ${leaderboardOrderBy(leaderboardKeys(category), 'u')}
+       LIMIT ?`,
+      [take],
+    );
+    return (rows as any[]).map(row => ({
+      user_id: String(row.user_id),
+      money: Number(row.money) || 0,
+      level: Number(row.level) || 1,
+      xp: Number(row.xp) || 0,
+      total_games: Number(row.total_games) || 0,
+      total_wins: Number(row.total_wins) || 0,
+      daily_streak: Number(row.daily_streak) || 0,
+    }));
+  }
+
+  /**
+   * 1-based position of a player in a /top category - the row they would
+   * have in getLeaderboard()'s full list. Null when they have no account or
+   * are blocked (not ranked).
+   */
+  public async getLeaderboardRank(category: LeaderboardCategory, userId: string): Promise<number | null> {
+    const [rows] = await this.pool.execute(
+      `SELECT (
+         SELECT COUNT(*) FROM users u
+         WHERE u.is_blocked = FALSE AND ${leaderboardBefore(leaderboardKeys(category), 'u', 'me')}
+       ) AS ahead
+       FROM users me
+       WHERE me.user_id = ? AND me.is_blocked = FALSE`,
+      [userId],
+    );
+    const row = (rows as any[])[0];
+    return row ? (Number(row.ahead) || 0) + 1 : null;
   }
 
   /**
@@ -2643,9 +2759,9 @@ export class Database extends EventEmitter {
       const value = (rows as any[])[0]?.setting_value != null
         ? String((rows as any[])[0].setting_value)
         : null;
-      if (value != null) {
-        this.botSettingsCache.set(key, { value, expiresAt: now + BOT_CACHE_TTL_MS });
-      }
+      // A missing row is cached too: `bot_maintenance` is usually never set,
+      // and isMaintenance() runs before every command and button.
+      this.botSettingsCache.set(key, { value, expiresAt: now + BOT_CACHE_TTL_MS });
       return value;
     } catch {
       return cached?.value ?? null;

@@ -18,7 +18,7 @@ export interface DailyCardData {
   balance: number;
 }
 
-export function renderDailyCard(data: DailyCardData, lang: Lang): Buffer {
+export async function renderDailyCard(data: DailyCardData, lang: Lang): Promise<Buffer> {
   const L = labels(lang);
   const p = PALETTE;
   const W = 960;
@@ -151,7 +151,7 @@ export interface DropCardData {
   claimer?: string;
 }
 
-export function renderDropCard(data: DropCardData, lang: Lang): Buffer {
+export async function renderDropCard(data: DropCardData, lang: Lang): Promise<Buffer> {
   const L = labels(lang);
   const p = PALETTE;
   const W = 960;
@@ -195,7 +195,7 @@ export interface JackpotCardData {
   winner?: { name: string; tickets: number };
 }
 
-export function renderJackpotCard(data: JackpotCardData, lang: Lang): Buffer {
+export async function renderJackpotCard(data: JackpotCardData, lang: Lang): Promise<Buffer> {
   const L = labels(lang);
   const p = PALETTE;
   const W = 960;
@@ -280,7 +280,7 @@ export async function renderBigWinCard(data: BigWinData, lang: Lang): Promise<Bu
 
 /* ── Welcome (bot joined a server) ─────────────────────────────── */
 
-export function renderWelcomeCard(lang: Lang): Buffer {
+export async function renderWelcomeCard(lang: Lang): Promise<Buffer> {
   const L = labels(lang);
   const p = PALETTE;
   const W = 960;

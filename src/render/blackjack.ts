@@ -37,7 +37,7 @@ function scoreTag(ctx: Ctx, x: number, y: number, title: string, score: string):
   text(ctx, score, x, y + 46, font.display(44, 800), PALETTE.ivory);
 }
 
-export function renderBlackjackTable(data: BlackjackTableData, lang: Lang): Buffer {
+export async function renderBlackjackTable(data: BlackjackTableData, lang: Lang): Promise<Buffer> {
   const L = labels(lang);
   const p = PALETTE;
   const { canvas, ctx } = makeCanvas(W, H);

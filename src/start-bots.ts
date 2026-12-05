@@ -3,6 +3,7 @@ import { AdminBot } from './admin-bot';
 import { execSync } from 'child_process';
 import * as path from 'path';
 import { reportError } from './utils/errorLog';
+import { startHealthMonitor } from './utils/health';
 
 // Diagnostyka ostrzeżenia "Possible AsyncEventEmitter memory leak detected"
 // (@discordjs/ws / @vladfrangu/async_event_emitter). Ta biblioteka loguje je
@@ -49,6 +50,11 @@ async function startBots() {
     console.log('\n🔐 Uruchamianie Admin Bota...');
     const adminBot = new AdminBot();
     await adminBot.start();
+
+    startHealthMonitor([
+      { label: 'ROYALCASINO', client: casinoBot },
+      { label: 'ADMIN BOT', client: adminBot },
+    ]);
 
     console.log('\n✅ Oba boty zostały uruchomione pomyślnie!');
     console.log('━'.repeat(50));

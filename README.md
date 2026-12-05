@@ -90,6 +90,18 @@ Do pracy na bieżąco: `npm run dev` (ts-node) albo `npm run watch`.
 
 Komendy da się też rejestrować osobno - `npm run deploy:casino` i `npm run deploy:admin`.
 
+## Gdy komendy się zacinają
+
+Discord daje botowi 3 s na pierwszą odpowiedź na komendę slash, potem gracz widzi „The application did not respond”. Jeśli komenda ~2 s po kliknięciu wciąż milczy, bot sam wysyła za nią „myśli…” (`deferReply`), a jej odpowiedź trafia potem w to miejsce (`src/utils/interactionGuard.ts`). Oba boty działają w jednym procesie Node, więc wszystko, co zatrzymuje event loop, opóźnia komendy obu - dlatego grafiki są kodowane poza głównym wątkiem (`canvas.encode`), a `/top` sortuje i liczy pozycję w bazie zamiast wczytywać całą tabelę `users`.
+
+Co znaczą linie w `pm2 logs casinobot`:
+
+- `⏱️ [LAG] … dotarła do bota po X ms · odpowiedź wysłana po Y ms · Discord odpowiedział po Z ms` - pierwsza odpowiedź poszła później niż po 1,5 s (albo bot musiał zrobić defer za komendę, albo odpowiedź się nie udała). Duże X: interakcja długo szła do bota (sieć serwera albo zablokowany event loop). Duże Y przy małym X: wolny kod komendy albo baza. Duże Z: wolne połączenie z API Discorda.
+- `🩺 [ZDROWIE] …` - pojawia się tylko wtedy, gdy coś jest nie tak: w ostatniej minucie event loop stał dłużej niż 300 ms albo ping gatewaya przekroczył 800 ms; co 10 minut sprawdzany jest też DNS (`discord.com` wolniej niż 300 ms).
+- `40060: ktoś już na nią odpowiedział` - na tym samym tokenie działa druga kopia bota (`pm2 list`, inny serwer, stary proces).
+- `Zegar serwera jest … za zegarem Discorda` - włącz synchronizację czasu (`timedatectl status`, NTP powinien być „active”).
+- `Nie znaleziono komendy: …` - Discord ma zarejestrowaną komendę, której nie ma już w kodzie; uruchom `npm run deploy`.
+
 ## Konfiguracja
 
 Wszystkie sekrety - tokeny obu botów, hasło do bazy, tokeny Top.gg - siedzą w `.env`, który jest w `.gitignore` i nigdy nie trafia do repozytorium. Wzór z opisanymi polami znajdziesz w `.env.example`.

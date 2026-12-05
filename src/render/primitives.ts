@@ -12,9 +12,17 @@ export function makeCanvas(width: number, height: number): { canvas: Canvas; ctx
   return { canvas, ctx };
 }
 
-/** WebP at q88 is ~6x smaller than PNG on felt texture, which matters for live edits. */
-export function encodeImage(canvas: Canvas): Buffer {
-  return canvas.toBuffer('image/webp', 88);
+/**
+ * WebP at q88 is ~6x smaller than PNG on felt texture, which matters for live edits.
+ *
+ * Async on purpose: encoding is ~95% of a render's CPU time (40-70 ms per card
+ * on a fast core, several times that on a small VPS). `toBuffer` did it on the
+ * main thread, where both bots also read the gateway - a few games finishing
+ * at once stalled every other interaction past Discord's 3 s deadline.
+ * `encode` runs it on the libuv thread pool and the event loop stays free.
+ */
+export function encodeImage(canvas: Canvas): Promise<Buffer> {
+  return canvas.encode('webp', 88);
 }
 
 /* ── Shapes ─────────────────────────────────────────────────────── */

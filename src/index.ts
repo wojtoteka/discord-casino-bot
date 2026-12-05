@@ -1,4 +1,4 @@
-import { Client, Collection, IntentsBitField } from 'discord.js';
+import { Client, Collection, IntentsBitField, Options } from 'discord.js';
 import { config } from 'dotenv';
 import { readdirSync } from 'fs';
 import { join } from 'path';
@@ -50,6 +50,14 @@ export class CasinoBot extends Client {
         IntentsBitField.Flags.Guilds,
         IntentsBitField.Flags.GuildMessages,
       ],
+      // GuildMessages streams every message of every server through here, and
+      // discord.js would keep the last 200 of each channel in memory - for a
+      // bot that never reads them. Nothing here uses the message cache
+      // (components arrive with their message, collectors filter by id).
+      makeCache: Options.cacheWithLimits({
+        ...Options.DefaultMakeCacheSettings,
+        MessageManager: 0,
+      }),
     });
 
     this.commands = new Collection();
