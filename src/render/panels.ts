@@ -75,12 +75,12 @@ export interface QuestRow {
   state: 'open' | 'ready' | 'claimed';
 }
 
-export function renderQuests(data: {
+export async function renderQuests(data: {
   title: string;
   subtitle: string;
   rows: QuestRow[];
   stateLabels: { ready: string; claimed: string };
-}): Buffer {
+}): Promise<Buffer> {
   const W = 960;
   const rowH = 96;
   const H = 150 + data.rows.length * rowH;
@@ -148,12 +148,12 @@ const MEDAL_ICON: Record<string, SymbolId | 'chip' | 'text'> = {
   millionaire: 'gem', big_win: 'cash', streak_7: 'seven', high_roller: 'crown',
 };
 
-export function renderAchievements(data: {
+export async function renderAchievements(data: {
   title: string;
   subtitle: string;
   medals: MedalData[];
   lang: Lang;
-}): Buffer {
+}): Promise<Buffer> {
   const W = 960;
   const cols = 7;
   const rows = Math.ceil(data.medals.length / cols);

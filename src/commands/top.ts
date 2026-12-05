@@ -28,22 +28,14 @@ const CATEGORY_META: Record<TopCategory, { titleKey: 'top_money' | 'top_level' |
   streak: { titleKey: 'top_streak', descKey: 'top_streak_desc', emoji: '🔥' },
 };
 
-type Ranked = Awaited<ReturnType<CasinoBot['db']['getAllUsers']>>[number];
-
-function sortFor(category: TopCategory, users: Ranked[]): Ranked[] {
-  switch (category) {
-    case 'level':
-      return users.sort((a, b) => (b.level || 1) - (a.level || 1) || (b.xp || 0) - (a.xp || 0));
-    case 'games':
-      return users.sort((a, b) => (b.total_games || 0) - (a.total_games || 0));
-    case 'wins':
-      return users.sort((a, b) => (b.total_wins || 0) - (a.total_wins || 0));
-    case 'streak':
-      return users.sort((a, b) => (b.daily_streak || 0) - (a.daily_streak || 0));
-    default:
-      return users.sort((a, b) => b.money - a.money);
-  }
-}
+/** What a ranking row needs - a /top entry or the viewer's own account. */
+type Ranked = {
+  money: number;
+  level?: number;
+  total_games?: number;
+  total_wins?: number;
+  daily_streak?: number;
+};
 
 /** Value column - numbers only, so it reads the same in every language. */
 function rowStat(category: TopCategory, user: Ranked): string {
@@ -85,8 +77,12 @@ export async function buildTopPayload(
   lang: Lang,
   category: TopCategory,
 ) {
-  const sorted = sortFor(category, await client.db.getAllUsers());
-  const topUsers = sorted.slice(0, 10);
+  // Sorted and cut to 10 by the database; the viewer's place is one COUNT.
+  const [topUsers, viewer, position] = await Promise.all([
+    client.db.getLeaderboard(category, 10),
+    client.db.getUserIfExists(viewerId).catch(() => null),
+    client.db.getLeaderboardRank(category, viewerId).catch(() => null),
+  ]);
   const names = await Promise.allSettled(topUsers.map(u => client.users.fetch(u.user_id)));
 
   const title = t(lang, CATEGORY_META[category].titleKey);
@@ -101,8 +97,7 @@ export async function buildTopPayload(
       highlight: u.user_id === viewerId,
     };
   });
-  const position = sorted.findIndex(u => u.user_id === viewerId);
-  const footer = position !== -1 ? t(lang, 'top_you')(position + 1, rowStat(category, sorted[position])) : undefined;
+  const footer = viewer && position != null ? t(lang, 'top_you')(position, rowStat(category, viewer)) : undefined;
   const image = rows.length > 0
     ? await safeRender('top', () => renderLeaderboard(stripLeadingDecor(title), t(lang, CATEGORY_META[category].descKey), rows, footer))
     : null;

@@ -14,7 +14,7 @@ export interface AdminDashboardData {
 const W = 960;
 const H = 600;
 
-export function renderAdminDashboard(data: AdminDashboardData): Buffer {
+export async function renderAdminDashboard(data: AdminDashboardData): Promise<Buffer> {
   const p = PALETTE;
   const { canvas, ctx } = makeCanvas(W, H);
   drawFelt(ctx, W, H, p, 0.5, 0.1);

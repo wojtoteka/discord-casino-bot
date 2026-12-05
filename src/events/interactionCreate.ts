@@ -9,6 +9,7 @@ import { withUserLock } from '../utils/moneyLock';
 import { InsufficientFundsError } from '../database/Database';
 import { readGuildSettings, restrictedCasinoChannelId } from '../utils/guildGate';
 import { isUnknownInteractionError } from '../utils/interactions';
+import { explainDeadInteraction, guardSlashCommand, isDeadInteractionError, isPastDeadline } from '../utils/interactionGuard';
 import { runWithContext } from '../utils/requestContext';
 import { gameView, settledOutcome } from '../utils/gameView';
 import { renderMines, safeRender } from '../render';
@@ -949,179 +950,214 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       const command = client.commands.get(interaction.commandName);
 
       if (!command) {
-        console.error(`[ROYALCASINO] Nie znaleziono komendy: ${interaction.commandName}`);
+        // A command Discord still lists but this build no longer has (old
+        // global registration, renamed file). Silence here = "did not respond".
+        console.error(`[ROYALCASINO] Nie znaleziono komendy: ${interaction.commandName} - zarejestrowana w Discordzie, ale nie ma jej w kodzie (npm run deploy).`);
+        await safeReply(interaction, {
+          content: '❌ Tej komendy już nie ma - odśwież Discorda (Ctrl+R) i wybierz ją z listy jeszcze raz. · This command no longer exists - restart Discord and pick it from the list again.',
+          flags: 64,
+        }).catch(() => {});
         return;
       }
 
+      // From here on the command is covered: if it is still silent ~2 s after
+      // the click, the guard defers on its behalf (see interactionGuard.ts).
+      const guard = guardSlashCommand(interaction, { label: 'ROYALCASINO' });
       try {
-        if (
-          !MAINTENANCE_ALLOWED.has(interaction.commandName)
-          && await client.db.isMaintenance()
-        ) {
-          const lang = await getUserLang(client.db, interaction.user.id);
-          await safeReply(interaction, {
-            embeds: [EmbedHelper.errorEmbed(t(lang, 'maintenance_title'), t(lang, 'maintenance'))],
-            flags: 64,
-          });
-          return;
-        }
-      } catch (error) {
-        console.error('[ROYALCASINO] Błąd sprawdzania konserwacji:', error);
-      }
-
-      try {
-        if (
-          FROZEN_COMMANDS.has(interaction.commandName)
-          && await client.db.isUserFrozen(interaction.user.id)
-        ) {
-          const lang = await getUserLang(client.db, interaction.user.id);
-          await safeReply(interaction, {
-            embeds: [EmbedHelper.errorEmbed(t(lang, 'frozen_title'), t(lang, 'frozen'))],
-            flags: 64,
-          });
-          return;
-        }
-      } catch (error) {
-        console.error('[ROYALCASINO] Błąd sprawdzania zamrożenia:', error);
-      }
-
-      if (interaction.inGuild() && interaction.guildId) {
-        const guildSettings = await readGuildSettings(client.db, interaction.guildId);
-        const requiredChannel = restrictedCasinoChannelId(
-          interaction.commandName,
-          guildSettings,
-          interaction.channelId,
-        );
-        if (requiredChannel) {
-          const lang = await getUserLang(client.db, interaction.user.id);
-          await safeReply(interaction, {
-            embeds: [EmbedHelper.errorEmbed(
-              t(lang, 'casino_channel_title'),
-              t(lang, 'casino_channel_only')(`<#${requiredChannel}>`),
-            )],
-            flags: 64,
-          });
-          return;
-        }
-      }
-
-      // Hard bet ceiling. Enforced here rather than per-command so no game can
-      // ever be played for an unbounded amount, whatever a payout bug does.
-      // Wrapped so a resolver quirk on some command shape can never take down
-      // dispatch for every command.
-      let betOption: number | null = null;
-      try {
-        betOption = interaction.options.getInteger('zakład');
-      } catch (error) {
-        console.error('[ROYALCASINO] Nie udało się odczytać opcji zakładu:', error);
-      }
-      if (betOption !== null && betOption > MAX_BET) {
-        const lang = await getUserLang(client.db, interaction.user.id);
-        const embed = EmbedHelper.errorEmbed(
-          t(lang, 'max_bet_title'),
-          t(lang, 'max_bet')(MAX_BET),
-        );
-        await safeReply(interaction, { embeds: [embed], flags: 64 });
-        return;
-      }
-      if (betOption !== null) {
-        try {
-          const limit = await client.db.getBetLimit(interaction.user.id);
-          if (limit.maxBet != null && betOption > limit.maxBet) {
-            const lang = await getUserLang(client.db, interaction.user.id);
-            await safeReply(interaction, {
-              embeds: [EmbedHelper.errorEmbed(
-                t(lang, 'user_bet_limit_title'),
-                t(lang, 'user_bet_limit')(limit.maxBet, formatLimitUntil(limit.until)),
-              )],
-              flags: 64,
-            });
-            return;
-          }
-        } catch (error) {
-          console.error('[ROYALCASINO] Błąd limitu zakładu:', error);
-        }
-      }
-
-      // Rate limiting / cooldown check
-      const cooldownAmount = (COOLDOWNS[interaction.commandName] ?? 3) * 1000;
-
-      if (!cooldowns.has(interaction.commandName)) {
-        cooldowns.set(interaction.commandName, new Collection());
-      }
-
-      const timestamps = cooldowns.get(interaction.commandName)!;
-      const now = Date.now();
-
-      if (timestamps.has(interaction.user.id)) {
-        const expirationTime = timestamps.get(interaction.user.id)! + cooldownAmount;
-        if (now < expirationTime) {
-          const timeLeft = ((expirationTime - now) / 1000).toFixed(1);
-          const lang = await getUserLang(client.db, interaction.user.id);
-          const embed = EmbedHelper.warningEmbed(
-            t(lang, 'cooldown_title'),
-            t(lang, 'cooldown')(timeLeft, interaction.commandName),
-          );
-          await safeReply(interaction, { embeds: [embed], flags: 64 });
-          return;
-        }
-      }
-
-      // Check if user is blocked
-      try {
-        const { value: isBlocked, timedOut } = await withTimeout(
-          client.db.isUserBlocked(interaction.user.id),
-          1500,
-          false,
-        );
-
-        if (timedOut) {
-          console.warn(`[ROYALCASINO] Timeout sprawdzania blokady dla ${interaction.user.id}; kontynuowanie.`);
-        }
-
-        if (isBlocked) {
-          const userData = await client.db.getUser(interaction.user.id);
-          const lang = await getUserLang(client.db, interaction.user.id);
-          const embed = EmbedHelper.errorEmbed(
-            t(lang, 'blocked_title'),
-            t(lang, 'blocked')(userData.blocked_reason || ''),
-          );
-          await safeReply(interaction, { embeds: [embed], flags: 64 });
-          return;
-        }
-      } catch (error) {
-        console.error('[ROYALCASINO] Błąd sprawdzania blokady użytkownika:', error);
-      }
-
-      const appliedAt = Date.now();
-      timestamps.set(interaction.user.id, appliedAt);
-      setTimeout(() => timestamps.delete(interaction.user.id), cooldownAmount);
-
-      try {
-        await command.execute(interaction);
-        void sendFirstTimeWelcome(interaction, client);
-        void maybeNotifyAdminAfterCommand(interaction, client);
-      } catch (error) {
-        // Silently ignore expired/already-replied interactions - these are normal race conditions
-        if (isUnknownInteractionError(error)) return;
-        console.error(`[ROYALCASINO] Błąd komendy /${interaction.commandName}:`, error);
-
-        const lang = await getUserLang(client.db, interaction.user.id);
-        const embed = EmbedHelper.errorEmbed(
-          t(lang, 'error_title'),
-          t(lang, 'error_generic'),
-        );
-
-        try {
-          await safeReply(interaction, { embeds: [embed], flags: 64 });
-        } catch {}
+        await runSlashCommand(interaction, client, command);
+      } finally {
+        guard.done();
       }
     } catch (error) {
-      if (isUnknownInteractionError(error)) {
-        console.warn('[ROYALCASINO] Odrzucono wygasla interakcje (10062).');
+      if (isUnknownInteractionError(error) || isDeadInteractionError(error)) {
+        console.warn(`[ROYALCASINO] Nie udało się odpowiedzieć na interakcję (${explainDeadInteraction(error)}).`);
         return;
       }
 
       console.error('[ROYALCASINO] Nieoczekiwany blad interactionCreate:', error);
     }
+}
+
+async function runSlashCommand(
+  interaction: ChatInputCommandInteraction,
+  client: CasinoBot,
+  command: Command,
+): Promise<void> {
+  // Warm, in parallel, the caches every check below reads. On a cold cache
+  // these were up to five database round trips in a row before the
+  // command could even start (and defer).
+  await Promise.all([
+    MAINTENANCE_ALLOWED.has(interaction.commandName) ? null : client.db.isMaintenance().catch(() => false),
+    interaction.inGuild() && interaction.guildId ? readGuildSettings(client.db, interaction.guildId) : null,
+    client.db.getUserIfExists(interaction.user.id).catch(() => null),
+  ]);
+
+  try {
+    if (
+      !MAINTENANCE_ALLOWED.has(interaction.commandName)
+      && await client.db.isMaintenance()
+    ) {
+      const lang = await getUserLang(client.db, interaction.user.id);
+      await safeReply(interaction, {
+        embeds: [EmbedHelper.errorEmbed(t(lang, 'maintenance_title'), t(lang, 'maintenance'))],
+        flags: 64,
+      });
+      return;
+    }
+  } catch (error) {
+    console.error('[ROYALCASINO] Błąd sprawdzania konserwacji:', error);
+  }
+
+  try {
+    if (
+      FROZEN_COMMANDS.has(interaction.commandName)
+      && await client.db.isUserFrozen(interaction.user.id)
+    ) {
+      const lang = await getUserLang(client.db, interaction.user.id);
+      await safeReply(interaction, {
+        embeds: [EmbedHelper.errorEmbed(t(lang, 'frozen_title'), t(lang, 'frozen'))],
+        flags: 64,
+      });
+      return;
+    }
+  } catch (error) {
+    console.error('[ROYALCASINO] Błąd sprawdzania zamrożenia:', error);
+  }
+
+  if (interaction.inGuild() && interaction.guildId) {
+    const guildSettings = await readGuildSettings(client.db, interaction.guildId);
+    const requiredChannel = restrictedCasinoChannelId(
+      interaction.commandName,
+      guildSettings,
+      interaction.channelId,
+    );
+    if (requiredChannel) {
+      const lang = await getUserLang(client.db, interaction.user.id);
+      await safeReply(interaction, {
+        embeds: [EmbedHelper.errorEmbed(
+          t(lang, 'casino_channel_title'),
+          t(lang, 'casino_channel_only')(`<#${requiredChannel}>`),
+        )],
+        flags: 64,
+      });
+      return;
+    }
+  }
+
+  // Hard bet ceiling. Enforced here rather than per-command so no game can
+  // ever be played for an unbounded amount, whatever a payout bug does.
+  // Wrapped so a resolver quirk on some command shape can never take down
+  // dispatch for every command.
+  let betOption: number | null = null;
+  try {
+    betOption = interaction.options.getInteger('zakład');
+  } catch (error) {
+    console.error('[ROYALCASINO] Nie udało się odczytać opcji zakładu:', error);
+  }
+  if (betOption !== null && betOption > MAX_BET) {
+    const lang = await getUserLang(client.db, interaction.user.id);
+    const embed = EmbedHelper.errorEmbed(
+      t(lang, 'max_bet_title'),
+      t(lang, 'max_bet')(MAX_BET),
+    );
+    await safeReply(interaction, { embeds: [embed], flags: 64 });
+    return;
+  }
+  if (betOption !== null) {
+    try {
+      const limit = await client.db.getBetLimit(interaction.user.id);
+      if (limit.maxBet != null && betOption > limit.maxBet) {
+        const lang = await getUserLang(client.db, interaction.user.id);
+        await safeReply(interaction, {
+          embeds: [EmbedHelper.errorEmbed(
+            t(lang, 'user_bet_limit_title'),
+            t(lang, 'user_bet_limit')(limit.maxBet, formatLimitUntil(limit.until)),
+          )],
+          flags: 64,
+        });
+        return;
+      }
+    } catch (error) {
+      console.error('[ROYALCASINO] Błąd limitu zakładu:', error);
+    }
+  }
+
+  // Rate limiting / cooldown check
+  const cooldownAmount = (COOLDOWNS[interaction.commandName] ?? 3) * 1000;
+
+  if (!cooldowns.has(interaction.commandName)) {
+    cooldowns.set(interaction.commandName, new Collection());
+  }
+
+  const timestamps = cooldowns.get(interaction.commandName)!;
+  const now = Date.now();
+
+  if (timestamps.has(interaction.user.id)) {
+    const expirationTime = timestamps.get(interaction.user.id)! + cooldownAmount;
+    if (now < expirationTime) {
+      const timeLeft = ((expirationTime - now) / 1000).toFixed(1);
+      const lang = await getUserLang(client.db, interaction.user.id);
+      const embed = EmbedHelper.warningEmbed(
+        t(lang, 'cooldown_title'),
+        t(lang, 'cooldown')(timeLeft, interaction.commandName),
+      );
+      await safeReply(interaction, { embeds: [embed], flags: 64 });
+      return;
+    }
+  }
+
+  // Check if user is blocked
+  try {
+    const { value: isBlocked, timedOut } = await withTimeout(
+      client.db.isUserBlocked(interaction.user.id),
+      1500,
+      false,
+    );
+
+    if (timedOut) {
+      console.warn(`[ROYALCASINO] Timeout sprawdzania blokady dla ${interaction.user.id}; kontynuowanie.`);
+    }
+
+    if (isBlocked) {
+      const userData = await client.db.getUser(interaction.user.id);
+      const lang = await getUserLang(client.db, interaction.user.id);
+      const embed = EmbedHelper.errorEmbed(
+        t(lang, 'blocked_title'),
+        t(lang, 'blocked')(userData.blocked_reason || ''),
+      );
+      await safeReply(interaction, { embeds: [embed], flags: 64 });
+      return;
+    }
+  } catch (error) {
+    console.error('[ROYALCASINO] Błąd sprawdzania blokady użytkownika:', error);
+  }
+
+  const appliedAt = Date.now();
+  timestamps.set(interaction.user.id, appliedAt);
+  setTimeout(() => timestamps.delete(interaction.user.id), cooldownAmount);
+
+  try {
+    await command.execute(interaction);
+    void sendFirstTimeWelcome(interaction, client);
+    void maybeNotifyAdminAfterCommand(interaction, client);
+  } catch (error) {
+    // Expired or already answered - nothing left to tell the player.
+    if (isUnknownInteractionError(error) || isDeadInteractionError(error)) {
+      console.warn(`[ROYALCASINO] /${interaction.commandName}: brak odpowiedzi (${explainDeadInteraction(error)}).`);
+      return;
+    }
+    console.error(`[ROYALCASINO] Błąd komendy /${interaction.commandName}:`, error);
+    // Unanswered and past Discord's 3 s: a reply can only fail (often 503 x4).
+    if (!interaction.replied && !interaction.deferred && isPastDeadline(interaction)) return;
+
+    const lang = await getUserLang(client.db, interaction.user.id);
+    const embed = EmbedHelper.errorEmbed(
+      t(lang, 'error_title'),
+      t(lang, 'error_generic'),
+    );
+
+    try {
+      await safeReply(interaction, { embeds: [embed], flags: 64 });
+    } catch {}
+  }
 }

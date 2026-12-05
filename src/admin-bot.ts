@@ -1,4 +1,4 @@
-import { Client, Collection, IntentsBitField } from 'discord.js';
+import { Client, Collection, IntentsBitField, Options } from 'discord.js';
 import { config } from 'dotenv';
 import { readdirSync } from 'fs';
 import { join } from 'path';
@@ -39,10 +39,15 @@ export class AdminBot extends Client {
 
   constructor() {
     super({
+      // Slash commands, buttons and modals only: no message events needed, so
+      // no GuildMessages intent (it only fed this process chat it never read).
       intents: [
         IntentsBitField.Flags.Guilds,
-        IntentsBitField.Flags.GuildMessages,
       ],
+      makeCache: Options.cacheWithLimits({
+        ...Options.DefaultMakeCacheSettings,
+        MessageManager: 0,
+      }),
     });
 
     this.commands = new Collection();

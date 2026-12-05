@@ -124,7 +124,7 @@ function drawChart(
   }
 }
 
-export function renderCrashChart(data: CrashChartData, lang: Lang): Buffer {
+export async function renderCrashChart(data: CrashChartData, lang: Lang): Promise<Buffer> {
   const L = labels(lang);
   const p = PALETTE;
   const { canvas, ctx } = makeCanvas(W, H);
