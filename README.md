@@ -94,6 +94,8 @@ Komendy da się też rejestrować osobno - `npm run deploy:casino` i `npm run de
 
 Discord daje botowi 3 s na pierwszą odpowiedź na komendę slash, potem gracz widzi „The application did not respond”. Jeśli komenda ~2 s po kliknięciu wciąż milczy, bot sam wysyła za nią „myśli…” (`deferReply`), a jej odpowiedź trafia potem w to miejsce (`src/utils/interactionGuard.ts`). Oba boty działają w jednym procesie Node, więc wszystko, co zatrzymuje event loop, opóźnia komendy obu - dlatego grafiki są kodowane poza głównym wątkiem (`canvas.encode`), a `/top` sortuje i liczy pozycję w bazie zamiast wczytywać całą tabelę `users`.
 
+**Powiadomienia DM:** każdy błąd z logu (`console.error`) oraz linie `[LAG]`, `[ZDROWIE]` i komendy bez odpowiedzi Admin Bot wysyła DM-em na `ADMIN_USER_ID` z `.env` (`src/utils/ownerAlerts.ts`). Zgłoszenia są zbierane i grupowane: pierwsza wiadomość ~15 s po problemie, potem najwyżej jedna na 5 minut, z liczbą wystąpień każdego rodzaju. Po każdym starcie przychodzi krótkie „Boty wystartowały” - jeśli nikt ich nie restartował, proces padł i podniósł go PM2. Admin Bot musi mieć z Tobą wspólny serwer, a Ty włączone wiadomości prywatne od jego członków. Wyłączenie: `ADMIN_DM_ALERTS=off`.
+
 Co znaczą linie w `pm2 logs casinobot`:
 
 - `⏱️ [LAG] … dotarła do bota po X ms · odpowiedź wysłana po Y ms · Discord odpowiedział po Z ms` - pierwsza odpowiedź poszła później niż po 1,5 s (albo bot musiał zrobić defer za komendę, albo odpowiedź się nie udała). Duże X: interakcja długo szła do bota (sieć serwera albo zablokowany event loop). Duże Y przy małym X: wolny kod komendy albo baza. Duże Z: wolne połączenie z API Discorda.

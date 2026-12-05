@@ -4,6 +4,7 @@ import { execSync } from 'child_process';
 import * as path from 'path';
 import { reportError } from './utils/errorLog';
 import { startHealthMonitor } from './utils/health';
+import { installOwnerAlerts, startOwnerAlerts } from './utils/ownerAlerts';
 
 // Diagnostyka ostrzeżenia "Possible AsyncEventEmitter memory leak detected"
 // (@discordjs/ws / @vladfrangu/async_event_emitter). Ta biblioteka loguje je
@@ -36,6 +37,8 @@ async function deployCommands() {
 
 async function startBots() {
   console.log('🚀 Uruchamianie systemu RoyalCasino...\n');
+  // Od tej chwili błędy i lagi komend idą też DM-em do admina (po starcie Admin Bota).
+  installOwnerAlerts();
 
   try {
     // Deploy commands first
@@ -55,6 +58,7 @@ async function startBots() {
       { label: 'ROYALCASINO', client: casinoBot },
       { label: 'ADMIN BOT', client: adminBot },
     ]);
+    startOwnerAlerts(adminBot);
 
     console.log('\n✅ Oba boty zostały uruchomione pomyślnie!');
     console.log('━'.repeat(50));
