@@ -552,6 +552,9 @@ export function drawAvatar(
   ctx.closePath();
   ctx.clip();
   if (image) {
+    // Avatars arrive at 64-256 px and are drawn smaller: the default 'low'
+    // filter skips pixels and leaves jagged edges on photos and drawings.
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(image, cx - r, cy - r, r * 2, r * 2);
   } else {
     ctx.fillStyle = p.feltLine;

@@ -4,7 +4,7 @@ import {
   ellipsize, encodeImage, fitFont, loadAvatar, makeCanvas, pill, roundRectPath, safeName, statCell, text,
 } from './primitives';
 import { drawSymbol, type SymbolId } from './symbols';
-import { font, money, moneyShort, PALETTE, plainNumber } from './theme';
+import { font, money, moneyShort, PALETTE, plainNumber, SUBTITLE_SIZE } from './theme';
 
 const p = PALETTE;
 
@@ -89,7 +89,7 @@ export async function renderQuests(data: {
   drawGuilloche(ctx, W - 110, 74, 110, p.brass, { alpha: 0.14, layers: 2 });
   drawInlayFrame(ctx, W, H, p);
   text(ctx, data.title, 52, 84, font.display(42, 800), p.brassLight);
-  text(ctx, data.subtitle, 54, 116, font.ui(21), p.muted);
+  text(ctx, data.subtitle, 54, 118, font.uiStrong(SUBTITLE_SIZE), p.muted);
 
   data.rows.forEach((row, i) => {
     const y = 140 + i * rowH;
@@ -164,7 +164,7 @@ export async function renderAchievements(data: {
   drawFelt(ctx, W, H, p, 0.5, 0.1);
   drawInlayFrame(ctx, W, H, p);
   text(ctx, data.title, 52, 84, font.display(42, 800), p.brassLight);
-  text(ctx, data.subtitle, 54, 116, font.ui(21), p.muted);
+  text(ctx, data.subtitle, 54, 118, font.uiStrong(SUBTITLE_SIZE), p.muted);
 
   data.medals.forEach((medal, i) => {
     const cx = 40 + (i % cols) * cellW + cellW / 2;

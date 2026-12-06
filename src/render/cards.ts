@@ -5,7 +5,7 @@ import {
   drawSuit, drawWaveBand, ellipsize, fitFont, loadAvatar, makeCanvas, pill, encodeImage, roundRectPath,
   safeName, statCell, text, type SuitName,
 } from './primitives';
-import { font, money, moneyShort, PALETTE, plainNumber } from './theme';
+import { font, money, moneyShort, PALETTE, plainNumber, SUBTITLE_SIZE } from './theme';
 
 /* ── Daily ─────────────────────────────────────────────────────── */
 
@@ -95,14 +95,14 @@ export async function renderLeaderboard(
   const p = PALETTE;
   const W = 960;
   const rowH = 62;
-  const H = 150 + rows.length * rowH + (footer ? 46 : 10);
+  const H = 150 + rows.length * rowH + (footer ? 64 : 10);
   const { canvas, ctx } = makeCanvas(W, H);
   drawFelt(ctx, W, H, p, 0.5, 0.1);
   drawGuilloche(ctx, W - 120, 70, 120, p.brass, { alpha: 0.14, layers: 2 });
   drawInlayFrame(ctx, W, H, p);
 
   text(ctx, title, 52, 84, font.display(44, 800), p.brassLight);
-  text(ctx, subtitle, 54, 118, font.ui(22), p.muted);
+  text(ctx, subtitle, 54, 120, font.uiStrong(SUBTITLE_SIZE), p.muted);
 
   const avatars = await Promise.all(rows.map(r => loadAvatar(r.avatarUrl, 1800)));
   rows.forEach((row, i) => {
@@ -136,8 +136,11 @@ export async function renderLeaderboard(
   });
 
   if (footer) {
-    drawRule(ctx, 52, W - 52, H - 52, p.brass, 0.35);
-    text(ctx, footer, W / 2, H - 22, font.uiStrong(21), p.muted, 'center');
+    // The viewer's own place: gold like their row, and large enough to read
+    // once Discord shrinks the card to about half its width.
+    drawRule(ctx, 52, W - 52, H - 60, p.brass, 0.35);
+    const size = fitFont(ctx, footer, W - 140, 26, s => font.uiHeavy(s), 18);
+    text(ctx, footer, W / 2, H - 31, font.uiHeavy(size), p.brassLight, 'center');
   }
   return encodeImage(canvas);
 }
