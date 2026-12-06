@@ -20,6 +20,11 @@ export function makeCanvas(width: number, height: number): { canvas: Canvas; ctx
  * main thread, where both bots also read the gateway - a few games finishing
  * at once stalled every other interaction past Discord's 3 s deadline.
  * `encode` runs it on the libuv thread pool and the event loop stays free.
+ *
+ * Measured before trying to "improve quality" here: 2x resolution costs ~4x
+ * the encoding time and lossless WebP ~4.6x the file size, while Discord shows
+ * the 960 px card at roughly half its width - neither is visible in chat.
+ * Readability comes from text size (see SUBTITLE_SIZE), not from pixels.
  */
 export function encodeImage(canvas: Canvas): Promise<Buffer> {
   return canvas.encode('webp', 88);
@@ -552,6 +557,9 @@ export function drawAvatar(
   ctx.closePath();
   ctx.clip();
   if (image) {
+    // Avatars arrive at 64-256 px and are drawn smaller: the default 'low'
+    // filter skips pixels and leaves jagged edges on photos and drawings.
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(image, cx - r, cy - r, r * 2, r * 2);
   } else {
     ctx.fillStyle = p.feltLine;

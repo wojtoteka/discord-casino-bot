@@ -162,6 +162,13 @@ export const font = {
   uiHeavy: (size: number) => `${size}px "${FONT_UI_HEAVY}"`,
 };
 
+/**
+ * Panel subtitles (/top, quests, achievements). Discord shows a 960 px card at
+ * about half its width, so the old 21-22 px came out ~10 px on screen; 28 px
+ * lands near the size of Discord's own embed text.
+ */
+export const SUBTITLE_SIZE = 28;
+
 /** `$1 245 300` - thin-space grouping reads like a banknote denomination. */
 export function money(amount: number): string {
   const n = Math.trunc(Number(amount) || 0);
