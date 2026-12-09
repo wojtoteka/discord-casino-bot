@@ -4,6 +4,7 @@ import { execSync } from 'child_process';
 import * as path from 'path';
 import { reportError } from './utils/errorLog';
 import { startHealthMonitor } from './utils/health';
+import { startDiscordWarmup, watchGateway } from './utils/discordNet';
 import { installOwnerAlerts, startOwnerAlerts } from './utils/ownerAlerts';
 
 // Diagnostyka ostrzeżenia "Possible AsyncEventEmitter memory leak detected"
@@ -47,12 +48,17 @@ async function startBots() {
     // Start RoyalCasino (for players)
     console.log('🎰 Uruchamianie RoyalCasino...');
     const casinoBot = new CasinoBot();
+    watchGateway(casinoBot, 'ROYALCASINO');
     await casinoBot.start();
 
     // Start Admin Bot (for administration)
     console.log('\n🔐 Uruchamianie Admin Bota...');
     const adminBot = new AdminBot();
+    watchGateway(adminBot, 'ADMIN BOT');
     await adminBot.start();
+
+    // API connections kept open for both bots (they share the agent).
+    startDiscordWarmup(casinoBot);
 
     startHealthMonitor([
       { label: 'ROYALCASINO', client: casinoBot },

@@ -7,6 +7,7 @@ import { sendLevelUpDM, sendAchievementDM, sendBigWinDM, sendWelcomeDM } from '.
 import { sendAdminAlert } from './utils/adminAlerts';
 import { registerMainBotClient } from './utils/mainBotClient';
 import { attachClientErrorHandlers } from './utils/errorLog';
+import { useSharedDiscordAgent } from './utils/discordNet';
 import { announceBigWin } from './utils/announce';
 
 config();
@@ -62,6 +63,9 @@ export class CasinoBot extends Client {
 
     this.commands = new Collection();
     this.db = new Database();
+    // Long-lived connections to Discord's API, shared with the admin bot
+    // (see utils/discordNet.ts: no new connection per answer).
+    useSharedDiscordAgent(this);
   }
 
   public async start(): Promise<void> {

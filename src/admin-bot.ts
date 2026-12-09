@@ -4,6 +4,7 @@ import { readdirSync } from 'fs';
 import { join } from 'path';
 import { Database } from './database/Database';
 import { attachClientErrorHandlers } from './utils/errorLog';
+import { useSharedDiscordAgent } from './utils/discordNet';
 
 config();
 
@@ -52,6 +53,8 @@ export class AdminBot extends Client {
 
     this.commands = new Collection();
     this.db = new Database();
+    // Long-lived connections to Discord's API, shared with RoyalCasino.
+    useSharedDiscordAgent(this);
   }
 
   public async start(): Promise<void> {
