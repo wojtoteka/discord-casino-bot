@@ -3,6 +3,7 @@ import {
   MessageFlagsBitField,
   type ChatInputCommandInteraction,
 } from 'discord.js';
+import { clockOffsetMs, describeRequests, findRequests, recentGatewayNote } from './discordNet';
 
 /**
  * Discord drops a slash command that gets no answer within 3 s of being
@@ -14,9 +15,12 @@ import {
  *    ("bot is thinking...") sent on its behalf, and its later reply() turns
  *    into editReply() - slow database or Discord calls no longer cost the
  *    answer;
+ *  - a reply that carries a generated image, sent when the interaction is
+ *    already old, goes out as deferReply() + editReply(): the small defer
+ *    makes the 3 s deadline, the upload then has 15 minutes;
  *  - slow interactions are logged with where the time went: getting the
  *    interaction (gateway + this process's event loop) versus sending the
- *    answer (network to Discord).
+ *    answer (network to Discord: new or open connection, Discord's own time).
  */
 
 export const INTERACTION_DEADLINE_MS = 3_000;
@@ -25,12 +29,24 @@ export const INTERACTION_DEADLINE_MS = 3_000;
 const AUTO_DEFER_AGE_MS = 2_000;
 /** ...but never later than this after we got it, whatever the server clock says. */
 const AUTO_DEFER_MAX_WAIT_MS = 1_500;
+/**
+ * A reply with files sent this late defers first: an image upload can take a
+ * second or two, the defer is a few hundred bytes.
+ */
+const UPLOAD_DEFER_AGE_MS = 1_200;
 /** Log interactions whose first answer reached Discord later than this. */
 const SLOW_ANSWER_MS = 1_500;
+/** Mention the server clock in [LAG] reports when it is off by more than this. */
+const CLOCK_NOTE_MS = 1_000;
 /** Below this the server clock is behind Discord's - every age we compute is off. */
 const CLOCK_SKEW_HINT_MS = -1_000;
 
 const EPHEMERAL = MessageFlags.Ephemeral;
+
+/** First answers the guard sent itself - always logged, the command was late. */
+const AUTO_DEFER = 'auto-defer';
+const UPLOAD_DEFER = 'deferReply przed grafiką';
+const ON_BEHALF = new Set([AUTO_DEFER, UPLOAD_DEFER]);
 
 /** Last resort when a handler returned without answering (language unknown here). */
 const FALLBACK_TEXT = '❌ Coś poszło nie tak - spróbuj jeszcze raz. · Something went wrong - please try again.';
@@ -39,6 +55,8 @@ type Payload = Record<string, any>;
 
 interface FirstAnswer {
   via: string;
+  /** Date.now() when we handed it to discord.js. */
+  sentAt: number;
   /** Interaction age (ms since the click, Discord clock) when we sent it. */
   sentAge: number;
   /** How long the HTTP call to Discord took. */
@@ -50,6 +68,10 @@ let clockSkewReported = false;
 
 function isPlainObject(value: unknown): value is Payload {
   return typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+function hasFiles(payload: unknown): boolean {
+  return isPlainObject(payload) && Array.isArray(payload.files) && payload.files.length > 0;
 }
 
 function hasEphemeralFlag(payload: Payload): boolean {
@@ -157,6 +179,8 @@ export function guardSlashCommand(
   let answering = false;
   let finished = false;
   let autoDefer: Promise<void> | null = null;
+  /** The placeholder our deferReply() left is private. */
+  let deferredEphemeral = !!options.ephemeralDefer;
   /** After a public auto-defer an ephemeral reply becomes a follow-up; later edits go there. */
   let redirectTo: string | null = null;
   let firstAnswer: FirstAnswer | null = null;
@@ -165,14 +189,22 @@ export function guardSlashCommand(
     const answer = firstAnswer;
     if (!answer) return;
     const reachedAge = answer.sentAge + answer.restMs;
-    if (!answer.error && answer.via !== 'auto-defer' && reachedAge < SLOW_ANSWER_MS) return;
+    if (!answer.error && !ON_BEHALF.has(answer.via) && reachedAge < SLOW_ANSWER_MS) return;
     const ping = interaction.client.ws.ping;
+    const network = describeRequests(findRequests(`/interactions/${interaction.id}/`, answer.sentAt), answer.sentAt);
+    const clock = clockOffsetMs();
     const parts = [
       `dotarła do bota po ${Math.max(0, ageAtReceipt)} ms`,
       `odpowiedź (${answer.via}) wysłana po ${Math.max(0, answer.sentAge)} ms`,
-      `Discord odpowiedział po ${answer.restMs} ms`,
+      `Discord odpowiedział po ${answer.restMs} ms${network ? ` (${network})` : ''}`,
       `ping gatewaya ${ping >= 0 ? `${ping} ms` : '-'}`,
-    ];
+      recentGatewayNote(interaction.client),
+      clock != null && Math.abs(clock) >= CLOCK_NOTE_MS
+        ? `zegar serwera ${clock > 0 ? '+' : '-'}${(Math.abs(clock) / 1000).toFixed(1)} s względem Discorda`
+        : '',
+    ].filter(Boolean);
+    // " → " marks an answer that failed; ownerAlerts sends those at once and
+    // the merely slow ones in a daily summary.
     const outcome = answer.error ? ` → ${describeError(answer.error)}` : '';
     console.warn(`⏱️  [LAG] [${label}] /${name}: ${parts.join(' · ')}${outcome}`);
   };
@@ -182,13 +214,13 @@ export function guardSlashCommand(
     try {
       const result = await send();
       if (!firstAnswer) {
-        firstAnswer = { via, sentAge: sentAt - createdAt, restMs: Date.now() - sentAt };
+        firstAnswer = { via, sentAt, sentAge: sentAt - createdAt, restMs: Date.now() - sentAt };
         report();
       }
       return result;
     } catch (error) {
       if (!firstAnswer) {
-        firstAnswer = { via, sentAge: sentAt - createdAt, restMs: Date.now() - sentAt, error };
+        firstAnswer = { via, sentAt, sentAge: sentAt - createdAt, restMs: Date.now() - sentAt, error };
         report();
       }
       throw error;
@@ -199,7 +231,7 @@ export function guardSlashCommand(
     if (typeof replyOptions === 'string') return original.editReply(replyOptions);
     if (!isPlainObject(replyOptions)) return original.editReply(replyOptions as any);
 
-    if (hasEphemeralFlag(replyOptions) && !options.ephemeralDefer) {
+    if (hasEphemeralFlag(replyOptions) && !deferredEphemeral) {
       // A public "thinking..." placeholder cannot turn private: drop it and
       // answer with a private follow-up instead (errors, cooldowns...).
       await original.deleteReply().catch(() => {});
@@ -217,13 +249,20 @@ export function guardSlashCommand(
     return original.editReply(payload as any);
   };
 
-  const timer = setTimeout(() => {
-    if (finished || answering || interaction.deferred || interaction.replied) return;
+  /** Answer "thinking..." on the command's behalf; its reply() becomes an edit. */
+  const deferOnBehalf = (via: string, ephemeral: boolean) => {
     answering = true;
-    autoDefer = track('auto-defer', () => original.deferReply(options.ephemeralDefer ? { flags: EPHEMERAL } : {}))
+    deferredEphemeral = ephemeral;
+    autoDefer = track(via, () => original.deferReply(ephemeral ? { flags: EPHEMERAL } : {}))
       .then(() => undefined);
     // The command's own reply()/deferReply() awaits this and gets the error.
     autoDefer.catch(() => {});
+    return autoDefer;
+  };
+
+  const timer = setTimeout(() => {
+    if (finished || answering || interaction.deferred || interaction.replied) return;
+    void deferOnBehalf(AUTO_DEFER, !!options.ephemeralDefer);
   }, Math.max(0, Math.min(AUTO_DEFER_MAX_WAIT_MS, AUTO_DEFER_AGE_MS - Math.max(0, ageAtReceipt))));
 
   const target = interaction as any;
@@ -240,6 +279,13 @@ export function guardSlashCommand(
   target.reply = async (replyOptions: unknown) => {
     if (autoDefer) {
       await autoDefer;
+      return replyAfterAutoDefer(replyOptions);
+    }
+    if (hasFiles(replyOptions) && Date.now() - createdAt >= UPLOAD_DEFER_AGE_MS) {
+      // Too late to bet the deadline on an upload: placeholder first (as
+      // private as the reply will be), then the image as its edit.
+      const ephemeral = !!options.ephemeralDefer || hasEphemeralFlag(replyOptions as Payload);
+      await deferOnBehalf(UPLOAD_DEFER, ephemeral);
       return replyAfterAutoDefer(replyOptions);
     }
     answering = true;
